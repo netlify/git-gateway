@@ -6,6 +6,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // GitHubGateway acts as a proxy to GitHub
@@ -15,6 +16,19 @@ type GitHubGateway struct {
 
 var pathRegexp = regexp.MustCompile("^/github/?")
 var allowedRegexp = regexp.MustCompile("^/github/((git|contents|pulls|branches|merges|statuses|compare|commits)/?|(issues/(\\d+)/labels))")
+
+// GitHub answers 431 once a request has more than about 34 headers, and a
+// browser request that came through the CDN can exceed that.
+var githubForwardedHeaders = map[string]bool{
+	"Accept":               true,
+	"Accept-Encoding":      true,
+	"Content-Encoding":     true,
+	"Content-Type":         true,
+	"If-Modified-Since":    true,
+	"If-None-Match":        true,
+	"User-Agent":           true,
+	"X-Github-Api-Version": true,
+}
 
 func NewGitHubGateway() *GitHubGateway {
 	return &GitHubGateway{
@@ -40,6 +54,18 @@ func director(r *http.Request) {
 		r.URL.RawQuery = targetQuery + r.URL.RawQuery
 	} else {
 		r.URL.RawQuery = targetQuery + "&" + r.URL.RawQuery
+	}
+	// ReverseProxy drops the headers named in Connection only after the
+	// director runs, and by then the allowlist has removed Connection.
+	for _, value := range r.Header["Connection"] {
+		for _, name := range strings.Split(value, ",") {
+			r.Header.Del(strings.TrimSpace(name))
+		}
+	}
+	for name := range r.Header {
+		if !githubForwardedHeaders[name] {
+			r.Header.Del(name)
+		}
 	}
 	if _, ok := r.Header["User-Agent"]; !ok {
 		// explicitly disable User-Agent so it's not set to default value
