@@ -6,6 +6,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // GitHubGateway acts as a proxy to GitHub
@@ -53,6 +54,13 @@ func director(r *http.Request) {
 		r.URL.RawQuery = targetQuery + r.URL.RawQuery
 	} else {
 		r.URL.RawQuery = targetQuery + "&" + r.URL.RawQuery
+	}
+	// ReverseProxy drops the headers named in Connection only after the
+	// director runs, and by then the allowlist has removed Connection.
+	for _, value := range r.Header["Connection"] {
+		for _, name := range strings.Split(value, ",") {
+			r.Header.Del(strings.TrimSpace(name))
+		}
 	}
 	for name := range r.Header {
 		if !githubForwardedHeaders[name] {

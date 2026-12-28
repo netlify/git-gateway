@@ -61,23 +61,46 @@ func TestGitHubGatewayForwardsOnlyGitHubAPIHeaders(t *testing.T) {
 		"X-Nf-Sign":          "operator-signature",
 	}
 
-	r := httptest.NewRequest(http.MethodGet, "/github/pulls?state=open", nil)
-	r.Header.Set("Authorization", "Bearer "+userToken)
-	for _, headers := range []map[string]string{githubHeaders, otherHeaders} {
-		for name, value := range headers {
-			r.Header.Set(name, value)
-		}
+	tests := []struct {
+		name       string
+		connection string
+		dropped    []string
+	}{
+		{name: "browser request through the CDN"},
+		{
+			name:       "headers nominated by Connection",
+			connection: "close, if-none-match, Authorization",
+			dropped:    []string{"If-None-Match"},
+		},
 	}
-	w := httptest.NewRecorder()
-	api.handler.ServeHTTP(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
 
-	// httputil.ReverseProxy sets this after the director runs.
-	forwarded.Del("X-Forwarded-For")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/github/pulls?state=open", nil)
+			r.Header.Set("Authorization", "Bearer "+userToken)
+			for _, headers := range []map[string]string{githubHeaders, otherHeaders} {
+				for name, value := range headers {
+					r.Header.Set(name, value)
+				}
+			}
+			if tt.connection != "" {
+				r.Header.Set("Connection", tt.connection)
+			}
+			w := httptest.NewRecorder()
+			api.handler.ServeHTTP(w, r)
+			require.Equal(t, http.StatusOK, w.Code)
 
-	want := http.Header{"Authorization": {"Bearer " + accessToken}}
-	for name, value := range githubHeaders {
-		want.Set(name, value)
+			// httputil.ReverseProxy sets this after the director runs.
+			forwarded.Del("X-Forwarded-For")
+
+			want := http.Header{"Authorization": {"Bearer " + accessToken}}
+			for name, value := range githubHeaders {
+				want.Set(name, value)
+			}
+			for _, name := range tt.dropped {
+				want.Del(name)
+			}
+			assert.Equal(t, want, forwarded)
+		})
 	}
-	assert.Equal(t, want, forwarded)
 }
